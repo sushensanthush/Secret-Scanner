@@ -1,5 +1,0 @@
-hello world
-API_KEY=FAKE_TEST_VALUE_123
-username=sushen
-password=FAKE_PASSWORD_123
-token=FAKE_TOKEN_123
