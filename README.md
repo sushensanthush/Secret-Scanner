@@ -9,7 +9,7 @@ It reports the file, line number, and type of secret. It never prints the secret
 - Scans one file or a whole folder
 - Searches folders recursively
 - Skips .git, target, .idea, and node_modules
-- Detects common secret names such as API keys, passwords, tokens, and private keys
+- Detects API keys, passwords, tokens, private keys, GitHub tokens, AWS keys, Stripe keys, Google API keys, Slack tokens, JWTs, bearer tokens, and database connection strings
 - Ignores empty and placeholder values
 - Runs locally, with no data sent anywhere
 - Returns clear exit codes for scripts and CI
@@ -46,7 +46,6 @@ Scan one file:
 
 ## Roadmap
 
-- More secret patterns, including GitHub, AWS, and Stripe keys
 - Severity levels for each finding
 - An ignore file for known safe paths
 - JSON report export
@@ -55,3 +54,4 @@ Scan one file:
 ## Note
 
 This tool helps find potential secrets early. It does not replace a full security review.
+

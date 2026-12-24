@@ -32,11 +32,137 @@ fn is_placeholder(value: &str) -> bool {
         || value.starts_with("${")
 }
 
+fn has_prefixed_token(line: &str, prefix: &str, min_length: usize) -> bool {
+    let Some(start) = line.find(prefix) else {
+        return false;
+    };
+
+    let rest = &line[start + prefix.len()..];
+    let token_length = rest
+        .chars()
+        .take_while(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+        .count();
+
+    token_length >= min_length
+}
+
+fn has_aws_access_key(line: &str) -> bool {
+    let Some(start) = line.find("AKIA") else {
+        return false;
+    };
+
+    let rest = &line[start + 4..];
+    rest.chars()
+        .take(16)
+        .filter(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
+        .count()
+        == 16
+}
+
+fn has_bearer_token(line: &str) -> bool {
+    let lower = line.to_lowercase();
+    let Some(start) = lower.find("bearer ") else {
+        return false;
+    };
+
+    let rest = &line[start + 7..];
+    let token: String = rest
+        .chars()
+        .take_while(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-' || *c == '.')
+        .collect();
+
+    token.len() >= 20 && !is_placeholder(&token)
+}
+
+fn has_jwt(line: &str) -> bool {
+    line.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == '.'))
+        .any(|token| {
+            if !token.starts_with("eyJ") {
+                return false;
+            }
+
+            let parts: Vec<&str> = token.split('.').collect();
+            parts.len() == 3 && parts.iter().all(|part| part.len() >= 8)
+        })
+}
+
+fn has_database_connection_string(line: &str) -> bool {
+    let lower = line.to_lowercase();
+    let schemes = ["postgres://", "postgresql://", "mysql://", "mongodb://", "mongodb+srv://"];
+
+    for scheme in schemes {
+        let Some(start) = lower.find(scheme) else {
+            continue;
+        };
+
+        let rest = &line[start + scheme.len()..];
+        let Some(at) = rest.find('@') else {
+            continue;
+        };
+
+        let user_info = &rest[..at];
+        if let Some((_, password)) = user_info.split_once(':') {
+            if password.len() >= 4 && !is_placeholder(password) {
+                return true;
+            }
+        }
+    }
+
+    false
+}
+
 fn detect_secret(line: &str) -> Option<&'static str> {
     let trimmed = line.trim();
 
     if trimmed.starts_with("-----BEGIN") && trimmed.contains("PRIVATE KEY-----") {
         return Some("private key");
+    }
+
+    if has_prefixed_token(line, "ghp_", 20)
+        || has_prefixed_token(line, "gho_", 20)
+        || has_prefixed_token(line, "ghu_", 20)
+        || has_prefixed_token(line, "ghs_", 20)
+        || has_prefixed_token(line, "ghr_", 20)
+        || has_prefixed_token(line, "github_pat_", 20)
+    {
+        return Some("GitHub token");
+    }
+
+    if has_aws_access_key(line) {
+        return Some("AWS access key");
+    }
+
+    if has_prefixed_token(line, "sk_live_", 16) || has_prefixed_token(line, "rk_live_", 16) {
+        return Some("Stripe live key");
+    }
+
+    if has_prefixed_token(line, "sk_test_", 16) || has_prefixed_token(line, "rk_test_", 16) {
+        return Some("Stripe test key");
+    }
+
+    if has_prefixed_token(line, "AIza", 20) {
+        return Some("Google API key");
+    }
+
+    if has_prefixed_token(line, "xoxb-", 10)
+        || has_prefixed_token(line, "xoxp-", 10)
+        || has_prefixed_token(line, "xoxa-", 10)
+        || has_prefixed_token(line, "xoxr-", 10)
+        || has_prefixed_token(line, "xoxs-", 10)
+    {
+        return Some("Slack token");
+    }
+
+    if has_database_connection_string(line) {
+        return Some("database connection string");
+    }
+
+    if has_jwt(line) {
+        return Some("JWT");
+    }
+
+    if has_bearer_token(line) {
+        return Some("bearer token");
     }
 
     let (key, value) = line.split_once('=')?;
@@ -156,5 +282,59 @@ mod tests {
     fn detects_private_key_header() {
         let line = format!("-----BEGIN {} PRIVATE KEY-----", "RSA");
         assert_eq!(detect_secret(&line), Some("private key"));
+    }
+
+    #[test]
+    fn detects_github_token() {
+        let line = format!("{}{}", "ghp_", "1234567890abcdefghij");
+        assert_eq!(detect_secret(&line), Some("GitHub token"));
+    }
+
+    #[test]
+    fn detects_aws_access_key() {
+        let line = format!("{}{}", "AKIA", "1234567890ABCDEF");
+        assert_eq!(detect_secret(&line), Some("AWS access key"));
+    }
+
+    #[test]
+    fn detects_stripe_live_key() {
+        let line = format!("{}{}", "sk_live_", "1234567890abcdef");
+        assert_eq!(detect_secret(&line), Some("Stripe live key"));
+    }
+
+    #[test]
+    fn detects_google_api_key() {
+        let line = format!("{}{}", "AIza", "1234567890abcdefghij");
+        assert_eq!(detect_secret(&line), Some("Google API key"));
+    }
+
+    #[test]
+    fn detects_slack_token() {
+        let line = format!("{}{}", "xoxb-", "1234567890");
+        assert_eq!(detect_secret(&line), Some("Slack token"));
+    }
+
+    #[test]
+    fn detects_bearer_token() {
+        let line = format!("Authorization: Bearer {}", "1234567890abcdefghij");
+        assert_eq!(detect_secret(&line), Some("bearer token"));
+    }
+
+    #[test]
+    fn detects_jwt() {
+        let line = format!("{}.{}.{}", "eyJ12345678", "abcdefghij", "1234567890");
+        assert_eq!(detect_secret(&line), Some("JWT"));
+    }
+
+    #[test]
+    fn detects_database_connection_string() {
+        let line = format!("{}://user:{}@localhost/app", "postgres", "secret123");
+        assert_eq!(detect_secret(&line), Some("database connection string"));
+    }
+
+    #[test]
+    fn ignores_short_token_prefixes() {
+        let line = format!("{}{}", "ghp_", "short");
+        assert_eq!(detect_secret(&line), None);
     }
 }
