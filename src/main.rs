@@ -32,6 +32,25 @@ fn is_placeholder(value: &str) -> bool {
         || value.starts_with("${")
 }
 
+fn detect_secret(line: &str) -> Option<&'static str> {
+    let trimmed = line.trim();
+
+    if trimmed.starts_with("-----BEGIN") && trimmed.contains("PRIVATE KEY-----") {
+        return Some("private key");
+    }
+
+    let (key, value) = line.split_once('=')?;
+    let key = key.trim().to_lowercase();
+
+    for secret_key in SECRET_KEYS {
+        if key.ends_with(secret_key) && !is_placeholder(value) {
+            return Some(secret_key);
+        }
+    }
+
+    None
+}
+
 fn scan_file(path: &Path) -> usize {
     let content = match fs::read_to_string(path) {
         Ok(content) => content,
@@ -41,25 +60,9 @@ fn scan_file(path: &Path) -> usize {
     let mut findings = 0;
 
     for (index, line) in content.lines().enumerate() {
-        let trimmed = line.trim();
-
-        if trimmed.starts_with("-----BEGIN") && trimmed.contains("PRIVATE KEY-----") {
-            println!("{}:{}: private key found", path.display(), index + 1);
+        if let Some(secret_type) = detect_secret(line) {
+            println!("{}:{}: {} found", path.display(), index + 1, secret_type);
             findings += 1;
-            continue;
-        }
-
-        let Some((key, value)) = line.split_once('=') else {
-            continue;
-        };
-
-        let key = key.trim().to_lowercase();
-
-        for secret_key in SECRET_KEYS {
-            if key.ends_with(secret_key) && !is_placeholder(value) {
-                println!("{}:{}: {} found", path.display(), index + 1, secret_key);
-                findings += 1;
-            }
         }
     }
 
@@ -113,5 +116,45 @@ fn main() {
 
     if findings > 0 {
         process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::detect_secret;
+
+    #[test]
+    fn detects_api_key_assignment() {
+        let line = format!("{}={}", "API_KEY", "sk-live-123456");
+        assert_eq!(detect_secret(&line), Some("api_key"));
+    }
+
+    #[test]
+    fn detects_password_assignment() {
+        let line = format!("{}={}", "DB_PASSWORD", "correct-horse-123");
+        assert_eq!(detect_secret(&line), Some("password"));
+    }
+
+    #[test]
+    fn ignores_placeholder_values() {
+        let line = format!("{}={}", "API_KEY", "your_api_key_here");
+        assert_eq!(detect_secret(&line), None);
+    }
+
+    #[test]
+    fn ignores_empty_values() {
+        let line = format!("{}=", "PASSWORD");
+        assert_eq!(detect_secret(&line), None);
+    }
+
+    #[test]
+    fn ignores_normal_lines() {
+        assert_eq!(detect_secret("username=sushen"), None);
+    }
+
+    #[test]
+    fn detects_private_key_header() {
+        let line = format!("-----BEGIN {} PRIVATE KEY-----", "RSA");
+        assert_eq!(detect_secret(&line), Some("private key"));
     }
 }
